@@ -55,19 +55,23 @@ namespace dprt {
 #endif
 
     
-    /*! an array that can upload an array from host to device, and free
-      on destruction. If the pointer provided is *already* a device
-      pointer this will just use that pointer */
+    /*! an array that uploads an array (from either host or device
+      memory) into a newly allocated device array, converting from
+      INPUT_T to T if required, and frees that on destruction */
     template<typename T, typename INPUT_T>
     struct AutoUploadArray {
-      // AutoUploadArray() = default;
       AutoUploadArray(Context *context,
                       const INPUT_T *elements, size_t count);
       AutoUploadArray(const AutoUploadArray &other) = delete;
-      ~AutoUploadArray();
+      AutoUploadArray &operator=(const AutoUploadArray &other) = delete;
+      ~AutoUploadArray() { release(); }
 
       // move operator
       AutoUploadArray &operator=(AutoUploadArray &&other);
+
+      /*! frees the device memory (if owned) and resets to empty */
+      void release();
+      
       const T *elements      = 0;
       size_t   count         = 0;
       bool     needsCudaFree = false;
@@ -103,51 +107,16 @@ namespace dprt {
     AutoUploadArray<T,INPUT_T> &
     AutoUploadArray<T,INPUT_T>::operator=(AutoUploadArray &&other)
     {
-      context = other->context;
+      if (this == &other) return *this;
+      release();
+      context = other.context;
       elements = other.elements; other.elements = 0;
       count = other.count; other.count = 0;
-      needsCudaFree = other.needsCudaFree; other.needsCudaFree = 0;
+      needsCudaFree = other.needsCudaFree; other.needsCudaFree = false;
       return *this;
     }
 
-
 #ifdef DPRT_OMP
-    template<typename T, typename INPUT_T> inline
-    AutoUploadArray<T,INPUT_T>::AutoUploadArray(Context *context,
-                                        const INPUT_T *elements,
-                                        size_t count)
-      : context(context)
-    {
-      this->count = count;
-      this->elements = (T*)omp_target_alloc(count*sizeof(T),
-                                            context->gpuID);
-      if (std::is_same<T,INPUT_T>()) {
-        omp_target_memcpy((void*)this->elements,(void*)elements,
-                          count*sizeof(T),
-                          0,0,
-                          context->gpuID,
-                          context->hostID);
-      } else {
-        std::vector<T> tmp(count);
-        for (int i=0;i<count;i++)
-          tmp[i] = T(elements[i]);
-        omp_target_memcpy((void*)this->elements,(void*)tmp.data(),
-                          count*sizeof(T),
-                          0,0,
-                          context->gpuID,
-                          context->hostID);
-      }
-      this->needsCudaFree = true;
-    }
-
-    template<typename T, typename INPUT_T> inline
-    AutoUploadArray<T,INPUT_T>::~AutoUploadArray() {
-      if (needsCudaFree)
-        omp_target_free((void*)elements,context->gpuID);
-    }
-#endif
-
-#ifdef __CUDACC__
     template<typename T, typename INPUT_T> inline
     AutoUploadArray<T,INPUT_T>::AutoUploadArray(Context *context,
                                                 const INPUT_T *elements,
@@ -155,28 +124,87 @@ namespace dprt {
       : context(context)
     {
       this->count = count;
+      if (count == 0) return;
+      this->elements = (T*)omp_target_alloc(count*sizeof(T),
+                                            context->gpuID);
+      this->needsCudaFree = true;
+      if (std::is_same<T,INPUT_T>()) {
+        // input may live on either host or device
+        int srcDevice
+          = isDevicePointer(elements) ? context->gpuID : context->hostID;
+        omp_target_memcpy((void*)this->elements,(void*)elements,
+                          count*sizeof(T),
+                          0,0,
+                          context->gpuID,
+                          srcDevice);
+      } else {
+        // need to convert on the host; first make sure the input is
+        // actually host-accessible
+        std::vector<INPUT_T> input = copyToHost(elements,count);
+        std::vector<T> tmp(count);
+        for (size_t i=0;i<count;i++)
+          tmp[i] = T(input[i]);
+        omp_target_memcpy((void*)this->elements,(void*)tmp.data(),
+                          count*sizeof(T),
+                          0,0,
+                          context->gpuID,
+                          context->hostID);
+      }
+    }
+
+    template<typename T, typename INPUT_T> inline
+    void AutoUploadArray<T,INPUT_T>::release()
+    {
+      if (needsCudaFree)
+        omp_target_free((void*)elements,context->gpuID);
+      elements = 0;
+      count = 0;
+      needsCudaFree = false;
+    }
+#endif
+
+#ifdef __CUDACC__
+# ifndef DPRT_OMP
+    template<typename T, typename INPUT_T> inline
+    AutoUploadArray<T,INPUT_T>::AutoUploadArray(Context *context,
+                                                const INPUT_T *elements,
+                                                size_t count)
+      : context(context)
+    {
+      this->count = count;
+      if (count == 0) return;
+      SetActiveGPU forDuration(context->gpuID);
       CUBQL_CUDA_SYNC_CHECK();
       cudaMalloc((void **)&this->elements,count*sizeof(T));
+      this->needsCudaFree = true;
       if (std::is_same<T,INPUT_T>()) {
         cudaMemcpy((void*)this->elements,(void*)elements,count*sizeof(T),
                    cudaMemcpyDefault);
       } else {
+        // need to convert on the host; first make sure the input is
+        // actually host-accessible
+        std::vector<INPUT_T> input = copyToHost(elements,count);
         std::vector<T> tmp(count);
-        for (int i=0;i<count;i++)
-          tmp[i] = T(elements[i]);
+        for (size_t i=0;i<count;i++)
+          tmp[i] = T(input[i]);
         cudaMemcpy((void*)this->elements,(void*)tmp.data(),count*sizeof(T),
                    cudaMemcpyDefault);
       }
       CUBQL_CUDA_SYNC_CHECK();
-      this->needsCudaFree = true;
     }
 
     template<typename T, typename INPUT_T> inline
-    AutoUploadArray<T,INPUT_T>::~AutoUploadArray() {
-      if (needsCudaFree)
+    void AutoUploadArray<T,INPUT_T>::release()
+    {
+      if (needsCudaFree) {
+        SetActiveGPU forDuration(context->gpuID);
         cudaFree((void*)elements);
-      CUBQL_CUDA_SYNC_CHECK();
+      }
+      elements = 0;
+      count = 0;
+      needsCudaFree = false;
     }
+# endif
 #endif
     
   }

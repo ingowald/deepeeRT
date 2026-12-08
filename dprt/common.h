@@ -42,4 +42,16 @@ namespace dprt {
     return attributes.devicePointer != 0;
   }
 
+  /*! returns a host-side copy of 'count' elements of 'src', where
+      'src' may be either a host or a device pointer */
+  template<typename T>
+  std::vector<T> copyToHost(const T *src, size_t count)
+  {
+    std::vector<T> result(count);
+    if (count)
+      cudaMemcpy((void*)result.data(),(const void*)src,count*sizeof(T),
+                 cudaMemcpyDefault);
+    return result;
+  }
+
 } // ::dprt

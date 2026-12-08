@@ -18,6 +18,9 @@ namespace dprt {
     static Context *create(int gpuID);
     
     Context(int gpuID);
+    /*! virtual, since contexts get deleted through a base-class
+        pointer in dprtFreeContext() */
+    virtual ~Context() = default;
 
     /*! creates a 'world' as a grouping of triangle mesh groups, with
         associated object-to-world space instance

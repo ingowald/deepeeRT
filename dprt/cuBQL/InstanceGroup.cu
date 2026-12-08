@@ -62,6 +62,7 @@ namespace dprt {
     {
 #if DPRT_OMP
 #else
+      SetActiveGPU forDuration(context->gpuID);
       CUBQL_CUDA_SYNC_CHECK();
 #endif
       assert(numInstances > 0);
@@ -107,13 +108,18 @@ namespace dprt {
                             numInstances*sizeof(impl_affine_t),
                             0,0,
                             context->gpuID,
-                            context->hostID);
+                            isDevicePointer(transforms)
+                            ? context->gpuID
+                            : context->hostID);
         } else {
           // internal format is floats, but input format is (_always_!)
           // doubles; convert to internal format first.
+          // (transforms may be on host or device, so fetch to host first)
+          std::vector<DPRTAffine> h_transforms
+            = copyToHost(transforms,(size_t)numInstances);
           std::vector<impl_scalar_t> tmp(numInstances*12);
-          for (int i=0;i<tmp.size();i++)
-            tmp[i] = impl_scalar_t(((double *)transforms)[i]);
+          for (size_t i=0;i<tmp.size();i++)
+            tmp[i] = impl_scalar_t(((const double *)h_transforms.data())[i]);
           omp_target_memcpy(d_objectToWorldXfms,
                             (impl_affine_t*)tmp.data(),
                             numInstances*sizeof(impl_affine_t),
@@ -122,9 +128,8 @@ namespace dprt {
                             context->hostID);
         }
       }
-      impl_box_t *d_instBounds = 0;
-      cudaMalloc((void**)&d_instBounds,
-                 numInstances*sizeof(impl_box_t));
+      impl_box_t *d_instBounds = (impl_box_t*)
+        omp_target_alloc(numInstances*sizeof(impl_box_t),context->gpuID);
 # pragma omp target device(context->gpuID)
 # pragma omp teams distribute parallel for
       for (int i=0;i<numInstances;i++)
@@ -167,9 +172,12 @@ namespace dprt {
                      numInstances*sizeof(impl_affine_t),
                      cudaMemcpyDefault);
         } else {
+          // (transforms may be on host or device, so fetch to host first)
+          std::vector<DPRTAffine> h_transforms
+            = copyToHost(transforms,(size_t)numInstances);
           std::vector<impl_scalar_t> tmp(numInstances*12);
-          for (int i=0;i<tmp.size();i++)
-            tmp[i] = impl_scalar_t(((double *)transforms)[i]);
+          for (size_t i=0;i<tmp.size();i++)
+            tmp[i] = impl_scalar_t(((const double *)h_transforms.data())[i]);
           cudaMemcpy(d_objectToWorldXfms,
                      (impl_affine_t*)tmp.data(),
                      numInstances*sizeof(impl_affine_t),
@@ -252,13 +260,19 @@ namespace dprt {
     InstanceGroup::~InstanceGroup()
     {
 #if DPRT_OMP
+      omp_target_free(bvh.primIDs,context->gpuID);
+      omp_target_free(bvh.nodes,context->gpuID);
       omp_target_free(d_instanceDDs,context->gpuID);
       omp_target_free(d_objectToWorldXfms,context->gpuID);
       omp_target_free(d_worldToObjectXfms,context->gpuID);
+      omp_target_free(d_hasAnyActualTransform,context->gpuID);
 #else
+      SetActiveGPU forDuration(context->gpuID);
+      ::cuBQL::cuda::free(bvh);
       cudaFree(d_instanceDDs);
       cudaFree(d_objectToWorldXfms);
       cudaFree(d_worldToObjectXfms);
+      cudaFree(d_hasAnyActualTransform);
 #endif
     }
     
@@ -282,19 +296,23 @@ namespace dprt {
       int tid = kernel.workIdx();
       if (tid >= numRays) return;
 
-      if (rays[tid].tMax <= 0.) return;
-      
 #ifdef NDEBUG
       const bool dbg = false;
 #else
-      // bool dbg = (tid == 512*1024+512);
       bool dbg = (tid == dbgRayID);
 #endif
 
-      DPRTHit hit = hits[tid];
+      DPRTHit hit;
       hit.primID = -1;
       hit.instID = -1;
+      hit.geomUserData = 0;
       hit.t = 1e30;
+      hit.u = hit.v = 0.;
+      if (rays[tid].tMax <= 0.) {
+        // inactive ray - still need to report a 'no hit'
+        hits[tid] = hit;
+        return;
+      }
       struct ObjectSpaceTravState {
         int instID = -1;
         InstanceGroup::InstancedObjectDD instance;
@@ -318,17 +336,23 @@ namespace dprt {
         auto getNormal = [tri]() { return cross(tri.b-tri.a,tri.c-tri.a); };
         bool culled = false;
         if (flags & DPRT_CULL_FRONT)
-          culled |= (dot(getNormal(),objectSpace.ray.direction) <= 0.);
+          culled |= (dot(getNormal(),objectSpace.ray.direction) < 0.);
         if (flags & DPRT_CULL_BACK)
-          culled |= (dot(getNormal(),objectSpace.ray.direction) >= 0.);
+          culled |= (dot(getNormal(),objectSpace.ray.direction) > 0.);
         if (dbg)
           dout << "culled? " << (int)culled << "\n";
-        
+
+        // enterBlas() only knows the ray's *initial* tMax; make sure
+        // we only accept hits closer than what we've already found
+        // (possibly in another instance)
+        objectSpace.ray.tMax = worldRay.tMax;
         if (!culled && isec.compute(objectSpace.ray,tri,dbg)) {
           hit.primID = prim.primID;
           hit.instID = objectSpace.instID;
           hit.geomUserData = group.meshes[prim.geomID].userData;
           hit.t = isec.t;
+          hit.u = isec.u;
+          hit.v = isec.v;
           worldRay.tMax = isec.t;
           objectSpace.ray.tMax = isec.t;
           if (dbg)
@@ -391,10 +415,17 @@ namespace dprt {
       bool dbg = tid == dprt_dbg_rayID;
 #endif
 
-      DPRTHit hit = hits[tid];
+      DPRTHit hit;
       hit.primID = -1;
       hit.instID = -1;
+      hit.geomUserData = 0;
       hit.t = 1e30;
+      hit.u = hit.v = 0.;
+      if (rays[tid].tMax <= 0.) {
+        // inactive ray - report a 'no hit', same as two-level kernel
+        hits[tid] = hit;
+        return;
+      }
       
       auto object_instance = world.instancedGroups[0];
 
@@ -419,15 +450,16 @@ namespace dprt {
         auto getNormal = [tri]() { return cross(tri.b-tri.a,tri.c-tri.a); };
         bool culled = false;
         if (flags & DPRT_CULL_FRONT)
-          culled |= (dot(getNormal(),worldRay.direction) <= 0.);
+          culled |= (dot(getNormal(),worldRay.direction) < 0.);
         if (flags & DPRT_CULL_BACK)
-          culled |= (dot(getNormal(),worldRay.direction) >= 0.);
+          culled |= (dot(getNormal(),worldRay.direction) > 0.);
         if (!culled && isec.compute(worldRay,tri,dbg)) {
           hit.primID = prim.primID;
           hit.geomUserData = group.meshes[prim.geomID].userData;
-          hit.instID = 0;//object_instance.instID;
-          // hit.geomUserData = group.meshes[prim.geomID].userData;
+          hit.instID = 0;
           hit.t = isec.t;
+          hit.u = isec.u;
+          hit.v = isec.v;
           worldRay.tMax = isec.t;
         }
         return worldRay.tMax;
@@ -448,6 +480,9 @@ namespace dprt {
                                   uint64_t flags)
     {
       bool forceInstances = false;
+#if !DPRT_OMP
+      SetActiveGPU forDuration(context->gpuID);
+#endif
       
       if (!forceInstances && numInstances == 1 && !hasAnyActualTransform) {
 #if DPRT_OMP

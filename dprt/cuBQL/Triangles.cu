@@ -89,6 +89,9 @@ namespace dprt {
       for (int meshID=0;meshID<(int)meshes.size();meshID++) {
         TriangleMesh *mesh = (TriangleMesh *)meshes[meshID];
         int count = mesh->indices.count;
+        if (count == 0)
+          // nothing to do - and a zero-sized launch would be an error
+          continue;
 #if DPRT_OMP
         TriangleMesh::DD meshDD = mesh->getDD();
 # pragma omp target device(context->gpuID)
@@ -191,6 +194,7 @@ namespace dprt {
       omp_target_free(d_meshDDs,context->gpuID);
       omp_target_free(d_primRefs,context->gpuID);
 #else
+      SetActiveGPU forDuration(context->gpuID);
       CUBQL_CUDA_SYNC_CHECK();
       cudaFree(d_meshDDs);
       cudaFree(d_primRefs);

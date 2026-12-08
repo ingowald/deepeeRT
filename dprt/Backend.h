@@ -43,6 +43,4 @@ namespace dprt {
     double  u, v;
   };
 
-
-  static Context *createBackend(int gpuID);
 } // ::dprt
