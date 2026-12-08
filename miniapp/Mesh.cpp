@@ -3,7 +3,7 @@
 
 #include "Mesh.h"
 #include <fstream>
-#include <random>
+#include "TinyMT.h"
 #include <cuBQL/math/affine.h>
 
 namespace miniapp {
@@ -21,17 +21,16 @@ namespace miniapp {
                               vec3d dx,
                               vec3d dy,
                               vec3d dz,
-                              double scale)
+                              double scale,
+                              uint32_t seed)
   {
-    std::random_device rd;
-    std::mt19937 gen(rd()); 
-    std::uniform_real_distribution<> rng(-.5/res,+.5/res);
     Mesh mesh;
+    TinyMT32 rng(seed);
     for (int iy=0;iy<=res;iy++)
       for (int ix=0;ix<=res;ix++) {
         double x = -1.+2.*ix/res;
         double y = -1.+2.*iy/res;
-        double z = rng(gen);
+        double z = rng.uniform(-.5/res,+.5/res);
         mesh.vertices.push_back(scale*x*dx+scale*y*dy+scale*z*dz);
       }
     

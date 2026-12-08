@@ -38,12 +38,15 @@ namespace miniapp {
       triangles); spanning [-res..+res] in x and y dimension, and
       randomly chosen heights in a [-.5..+.5]*scale range; all
       trnasformed through a [dx,dy,dz] matrix to allow for additoinal
-      scaling or coordinate frame rotation */
+      scaling or coordinate frame rotation. The heights are
+      pseudo-random but fully determined by 'seed', so the same seed
+      always gives the same terrain. */
   Mesh generateTessellatedQuad(int res,
                               vec3d dx,
                               vec3d dy,
                               vec3d dz,
-                              double scale);
+                              double scale,
+                              uint32_t seed = 0x5eed1234u);
 
   /*! returns the file extension of the given file name */
   std::string extensionOf(const std::string &fileName);
