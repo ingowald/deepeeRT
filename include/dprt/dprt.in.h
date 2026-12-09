@@ -37,6 +37,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifndef __cplusplus
+# include <stdbool.h>
+#endif
 
 #define DPRT_VERSION_MAJOR @DPRT_VERSION_MAJOR@
 #define DPRT_VERSION_MINOR @DPRT_VERSION_MINOR@
@@ -239,6 +242,115 @@ void dprtTrace(/*! the model we want the rays to be traced against */
                int numRays,
                uint64_t flags
                DPRT_IF_CPP(= DPRT_FLAGS_DEFAULT));
+
+/*! material ID that means 'void' (no material) in dprtTrace_OpenMC() */
+#define DPRT_VOID_MATERIAL (-1)
+
+/*! Traces rays like dprtTrace(), but with OpenMC-style material
+  tracking: instead of the closest hit on any triangle, every ray
+  reports the closest hit on a surface where it actually *changes
+  material*, and ignores surfaces it starts on or that belong to other
+  material boundaries. This is what particle transport codes (OpenMC,
+  DAGMC, ...) need to find the next material boundary for a particle
+  that travels in a known material.
+
+  ---------------------------------------------------------------------
+  Surface materials (per triangle mesh)
+  ---------------------------------------------------------------------
+
+  For this call, the `userData` that a triangle mesh was created with
+  (see dprtCreateTriangles(), and DPRTHit::geomUserData) is not
+  arbitrary, but describes the materials on the two sides of that
+  mesh's surface:
+
+    bits 63..32 (as int32_t): material on the mesh's FRONT side
+    bits 31..0  (as int32_t): material on the mesh's BACK side
+
+  ie, userData = ((uint64_t)(uint32_t)frontMat << 32) | (uint32_t)backMat.
+  The front side of a triangle (a,b,c) is the side that its normal
+  cross(b-a,c-a) points to (the same convention as the DPRT_CULL_*
+  flags). Material IDs are arbitrary int32_t values, except for
+  DPRT_VOID_MATERIAL (-1), which means 'void' (no material).
+
+  A ray that hits a triangle from its front side (ie, dot(normal,
+  ray.direction) < 0) LEAVES the front material and ENTERS the back
+  material; a ray hitting it from its back side leaves the back
+  material and enters the front material.
+
+  ---------------------------------------------------------------------
+  Ray materials (per ray)
+  ---------------------------------------------------------------------
+
+  `d_rayMaterials[i]` is the material that ray i currently travels in
+  (DPRT_VOID_MATERIAL for void). Below, this is called M.
+
+  ---------------------------------------------------------------------
+  Which hits get accepted
+  ---------------------------------------------------------------------
+
+  Traversal proceeds as usual, but every candidate hit, at distance t,
+  is passed through the following test; only hits that pass it can
+  become the closest hit (whose distance is called tHit below; it
+  starts out as the ray's tMax). Hits that fail it are ignored as if
+  that triangle was not there. The DPRT_CULL_* flags are ignored by
+  this call.
+
+  a) expectModelToBeProperlyEmbedded == false:
+
+     For models where every part is a closed shell of its own, with
+     void on its outside, and where touching parts have separate,
+     coincident surfaces (eg, DAGMC models that were not imprinted
+     and merged). A particle going from material A into a touching
+     material B then crosses *two* coincident surfaces: (A -> void)
+     and (void -> B). A hit is accepted iff one of these holds:
+
+     1. M is void, the surface enters a non-void material,
+        and t <= tHit;
+     2. M is not void, the surface leaves M,
+        and t <= tHit;
+     3. M is not void, the surface leaves void and enters a material
+        other than M, and t <  tHit (STRICTLY closer).
+
+     Everything else is rejected; in particular, a ray in material M
+     never reports a surface that enters M (eg, the surface it just
+     entered through), and a ray in void never reports a surface
+     that leaves into void. Rule 3 catches surfaces of other parts
+     that intrude into M; since it is strict, at a coincident
+     (A -> void) and (void -> B) pair the hit that leaves M (rule 2)
+     always wins over the one that enters B.
+
+  b) expectModelToBeProperlyEmbedded == true:
+
+     For models where touching parts share one single surface that
+     has the materials of both parts on its two sides (eg, imprinted
+     and merged DAGMC models). A hit is accepted iff
+
+        the surface enters a material other than M,
+        and t < tHit.
+
+  Precision notes: t and tHit are compared in the backend's precision.
+  Backends that use hardware (OptiX) traversal only see candidate hits
+  that the hardware reports, which may not include hits at *exactly*
+  the current tHit; the "<= tHit" cases above are then effectively
+  "< tHit".
+*/
+DPRT_API
+void dprtTrace_OpenMC(/*! the model we want the rays to be traced against */
+                      DPRTModel model,
+                      /*! *device* array of rays that need tracing */
+                      DPRTRay *d_rays,
+                      /*! *device* array of where to store the hits */
+                      DPRTHit *d_hits,
+                      /*! number of rays that need tracing. d_rays,
+                        d_hits, and d_rayMaterials *must* have (at
+                        least) that many entires */
+                      int numRays,
+                      /*! *device* array of one material ID per ray: the
+                        material the ray currently travels in */
+                      const int *d_rayMaterials,
+                      bool expectModelToBeProperlyEmbedded,
+                      uint64_t flags
+                      DPRT_IF_CPP(= DPRT_FLAGS_DEFAULT));
 
 /*! frees a previously created model. This should also free all the
   memory that this model object has created for internal

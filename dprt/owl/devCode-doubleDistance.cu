@@ -10,6 +10,9 @@ inline __device__ vec3f to_cubql(float3 v) { return (const vec3f&)v; }
 struct PRD {
   DPRTHit *hit;
   double t;
+  /*! dprtTrace_OpenMC(): (float) distance of the closest hit
+      accepted so far */
+  float tHit;
 };
 
 OPTIX_CLOSEST_HIT_PROGRAM(TriMesh)()
@@ -42,10 +45,24 @@ OPTIX_ANY_HIT_PROGRAM(TriMesh)()
   vec3d b = vec3d(geom.vertices[idx.y]);
   vec3d c = vec3d(geom.vertices[idx.z]);
   vec3d n = normalize(cross(b-a,c-a));
+
+  auto &prd = owl::getPRD<PRD>();
+  auto &lp = optixLaunchParams;
+  if (lp.rayMaterials) {
+    int rayID = owl::getLaunchIndex().x+1024*owl::getLaunchIndex().y;
+    float t_f = optixGetRayTmax();
+    if (!dprt::openMCAcceptHit(geom.userData,dot(dir,n) < 0.,
+                               lp.rayMaterials[rayID],
+                               (bool)lp.properlyEmbedded,
+                               t_f,prd.tHit)) {
+      optixIgnoreIntersection();
+      return;
+    }
+    prd.tHit = t_f;
+  }
   
   double t = dot(a-org,n) / dot(dir,n);
   
-  auto &prd = owl::getPRD<PRD>();
   prd.t = t;
 }
 
@@ -67,6 +84,7 @@ OPTIX_RAYGEN_PROGRAM(raygen)()
   PRD prd;
   prd.hit = &lp.hits[rayID];
   prd.hit->primID = -1;
+  prd.tHit = ray.tmax;
   owl::traceRay(lp.model,ray,prd);
 }
 

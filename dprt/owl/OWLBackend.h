@@ -35,6 +35,9 @@ namespace dprt {
       uint64_t flags;
       OptixTraversableHandle model;
       int numRays;
+      /*! dprtTrace_OpenMC(): one material per ray; null for dprtTrace() */
+      const int *rayMaterials;
+      int properlyEmbedded;
     };
     
     struct TriangleMesh : public dprt::TriangleMesh {
@@ -68,6 +71,19 @@ namespace dprt {
                      DPRTHit *d_hits,
                      int numRays,
                      uint64_t flags) override;
+      /*! implements dprtTrace_OpenMC() */
+      void traceRays_OpenMC(DPRTRay *d_rays,
+                            DPRTHit *d_hits,
+                            int numRays,
+                            uint64_t flags,
+                            const int *rayMaterials,
+                            bool properlyEmbedded) override;
+      void launch(DPRTRay *d_rays,
+                  DPRTHit *d_hits,
+                  int numRays,
+                  uint64_t flags,
+                  const int *rayMaterials,
+                  bool properlyEmbedded);
       OWLGroup group;
       OWLBackend *const be;
     };

@@ -5,7 +5,10 @@
 using dprt::owl::TriangleMesh;
 
 struct DoubleTriTestPRD {
+  /*! the ray; its tMax is the distance to the closest hit so far */
   cuBQL::ray_t<double> dpRay;
+  /*! the ray's original tMax */
+  double rayTMax;
   DPRTHit hit;
 };
 
@@ -59,7 +62,23 @@ OPTIX_INTERSECT_PROGRAM(TriMesh)()
   // tri.c = vec3d(mesh.vertices[idx.z]);
   
   cuBQL::RayTriangleIntersection_t<double> isec;
-  if (!isec.compute(prd.dpRay,tri)) return;
+  auto &lp = optixLaunchParams;
+  if (lp.rayMaterials) {
+    // dprtTrace_OpenMC(): a hit at *exactly* the current tHit may
+    // still be accepted, so test against the ray's original tMax and
+    // let openMCAcceptHit() compare to the current tHit
+    cuBQL::ray_t<double> testRay = prd.dpRay;
+    testRay.tMax = prd.rayTMax;
+    if (!isec.compute(testRay,tri)) return;
+    int rayID = owl::getLaunchIndex().x+1024*owl::getLaunchIndex().y;
+    bool fromFront = dot(cross(tri.b-tri.a,tri.c-tri.a),prd.dpRay.direction) < 0.;
+    if (!dprt::openMCAcceptHit(mesh.userData,fromFront,
+                               lp.rayMaterials[rayID],
+                               (bool)lp.properlyEmbedded,
+                               isec.t,prd.dpRay.tMax))
+      return;
+  } else
+    if (!isec.compute(prd.dpRay,tri)) return;
 
   auto &hit = prd.hit;
   hit.primID = optixGetPrimitiveIndex();
@@ -85,6 +104,7 @@ OPTIX_RAYGEN_PROGRAM(raygen)()
   (vec3d&)prd.dpRay.direction = (vec3d&)lp.rays[rayID].direction;
   prd.dpRay.tMin = lp.rays[rayID].tMin;
   prd.dpRay.tMax = lp.rays[rayID].tMax;
+  prd.rayTMax = prd.dpRay.tMax;
   
   owl::Ray ray(owl::vec3f((owl::vec3d&)prd.dpRay.origin),
                owl::vec3f((owl::vec3d&)prd.dpRay.direction),

@@ -38,6 +38,22 @@ namespace dprt {
                      int numRays,
                      uint64_t flags) override;
 
+      void traceRays_OpenMC(DPRTRay *d_rays,
+                            DPRTHit *d_hits,
+                            int numRays,
+                            uint64_t flags,
+                            const int *rayMaterials,
+                            bool properlyEmbedded) override;
+
+      /*! launches the trace kernels; rayMaterials is null for
+          regular traces */
+      void launchTrace(DPRTRay *d_rays,
+                       DPRTHit *d_hits,
+                       int numRays,
+                       uint64_t flags,
+                       const int *rayMaterials,
+                       bool properlyEmbedded);
+
       /*! if this scene contains a single instance, and that has a
           unit transform, then it can be traced with a single-level,
           no instancing kernel */

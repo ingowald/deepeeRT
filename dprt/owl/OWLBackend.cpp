@@ -30,6 +30,8 @@ namespace dprt {
         { "hits", OWL_ULONG, OWL_OFFSETOF(LaunchParams,hits) },
         { "flags", OWL_ULONG, OWL_OFFSETOF(LaunchParams,flags) },
         { "numRays", OWL_INT, OWL_OFFSETOF(LaunchParams,numRays) },
+        { "rayMaterials", OWL_ULONG, OWL_OFFSETOF(LaunchParams,rayMaterials) },
+        { "properlyEmbedded", OWL_INT, OWL_OFFSETOF(LaunchParams,properlyEmbedded) },
         { nullptr },
       };
       lp = owlParamsCreate(owl,sizeof(LaunchParams),
@@ -55,7 +57,10 @@ namespace dprt {
 #endif
       owlGeomTypeSetClosestHit(trianglesGT,0,module,"TriMesh");
       
-#if EXP_DOUBLE_DISTANCE
+#if !EXP_DOUBLE_TRITEST
+      // double-distance always needs its any-hit program; the default
+      // one only does the dprtTrace_OpenMC() hit acceptance, and is
+      // disabled via ray flags for regular traces
       owlGeomTypeSetAnyHit(trianglesGT,0,module,"TriMesh");
 #endif
       owlBuildPrograms(owl);
@@ -187,7 +192,30 @@ namespace dprt {
                                   int numRays,
                                   uint64_t flags)
     {
+      launch(d_rays,d_hits,numRays,flags,nullptr,false);
+    }
+
+    /*! implements dprtTrace_OpenMC() */
+    void InstanceGroup::traceRays_OpenMC(DPRTRay *d_rays,
+                                         DPRTHit *d_hits,
+                                         int numRays,
+                                         uint64_t flags,
+                                         const int *rayMaterials,
+                                         bool properlyEmbedded)
+    {
+      launch(d_rays,d_hits,numRays,flags,rayMaterials,properlyEmbedded);
+    }
+
+    void InstanceGroup::launch(DPRTRay *d_rays,
+                               DPRTHit *d_hits,
+                               int numRays,
+                               uint64_t flags,
+                               const int *rayMaterials,
+                               bool properlyEmbedded)
+    {
       auto lp = be->lp;
+      owlParamsSet1ul(lp,"rayMaterials",(uint64_t)rayMaterials);
+      owlParamsSet1i(lp,"properlyEmbedded",(int)properlyEmbedded);
       owlParamsSet1i(lp,"numRays",numRays);
       owlParamsSet1ul(lp,"flags",flags);
       owlParamsSet1ul(lp,"rays",(uint64_t)d_rays);

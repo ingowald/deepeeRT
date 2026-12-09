@@ -26,6 +26,14 @@ namespace dprt {
                            int numRays,
                            uint64_t flags) = 0;
 
+    /*! implements dprtTrace_OpenMC() */
+    virtual void traceRays_OpenMC(DPRTRay *d_rays,
+                                  DPRTHit *d_hits,
+                                  int numRays,
+                                  uint64_t flags,
+                                  const int *d_rayMaterials,
+                                  bool expectModelToBeProperlyEmbedded) = 0;
+
     /* iw - note this base class will NOT store any pointers to host
        data, it's the job of the derived class(es) to store data as,
        if, and where required*/

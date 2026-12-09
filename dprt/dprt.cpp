@@ -110,6 +110,25 @@ void dprtTrace(/*! the model we want the rays to be traced against */
   model->traceRays(d_rays,d_hits,numRays,flags);
 }
 
+DPRT_API
+void dprtTrace_OpenMC(DPRTModel _model,
+                      DPRTRay *d_rays,
+                      DPRTHit *d_hits,
+                      int numRays,
+                      const int *d_rayMaterials,
+                      bool expectModelToBeProperlyEmbedded,
+                      uint64_t flags)
+{
+  dprt::InstanceGroup *model = (dprt::InstanceGroup *)_model;
+  assert(model);
+  assert(d_hits);
+  assert(d_rays);
+  assert(d_rayMaterials);
+  assert(numRays > 0);
+  model->traceRays_OpenMC(d_rays,d_hits,numRays,flags,
+                          d_rayMaterials,expectModelToBeProperlyEmbedded);
+}
+
 DPRT_API void dprtFreeModel(DPRTModel model)
 {
   assert(model);

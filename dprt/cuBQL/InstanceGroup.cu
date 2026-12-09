@@ -291,6 +291,10 @@ namespace dprt {
                               DPRTHit *hits,
                               size_t numRays,
                               uint64_t flags,
+                              /*! null for regular traces; else
+                                  dprtTrace_OpenMC() */
+                              const int *rayMaterials,
+                              bool properlyEmbedded,
                               int dbgRayID)
     {
       int tid = kernel.workIdx();
@@ -322,8 +326,12 @@ namespace dprt {
                           impl_vec_t((const vec3d&)rays[tid].direction),
                           impl_scalar_t(rays[tid].tMin),
                           impl_scalar_t(rays[tid].tMax));
+      const bool openMC = (rayMaterials != nullptr);
+      const int rayMaterial = openMC ? rayMaterials[tid] : 0;
+      const impl_scalar_t rayTMax = worldRay.tMax;
       auto intersectPrim
-        = [&hit,&worldRay,&objectSpace,flags,dbg](uint32_t primID)
+        = [&hit,&worldRay,&objectSpace,flags,dbg,
+           openMC,rayMaterial,rayTMax,properlyEmbedded](uint32_t primID)
         -> double
       {
         if (dbg)
@@ -335,18 +343,29 @@ namespace dprt {
 
         auto getNormal = [tri]() { return cross(tri.b-tri.a,tri.c-tri.a); };
         bool culled = false;
-        if (flags & DPRT_CULL_FRONT)
-          culled |= (dot(getNormal(),objectSpace.ray.direction) < 0.);
-        if (flags & DPRT_CULL_BACK)
-          culled |= (dot(getNormal(),objectSpace.ray.direction) > 0.);
+        if (!openMC) {
+          if (flags & DPRT_CULL_FRONT)
+            culled |= (dot(getNormal(),objectSpace.ray.direction) < 0.);
+          if (flags & DPRT_CULL_BACK)
+            culled |= (dot(getNormal(),objectSpace.ray.direction) > 0.);
+        }
         if (dbg)
           dout << "culled? " << (int)culled << "\n";
 
         // enterBlas() only knows the ray's *initial* tMax; make sure
         // we only accept hits closer than what we've already found
-        // (possibly in another instance)
-        objectSpace.ray.tMax = worldRay.tMax;
+        // (possibly in another instance). In OpenMC mode, a hit at
+        // *exactly* the current tHit can still be accepted, so test
+        // against the ray's original tMax, and let openMCAcceptHit()
+        // compare to the current tHit.
+        objectSpace.ray.tMax = openMC ? rayTMax : worldRay.tMax;
         if (!culled && isec.compute(objectSpace.ray,tri,dbg)) {
+          if (openMC &&
+              !openMCAcceptHit(group.meshes[prim.geomID].userData,
+                               dot(getNormal(),objectSpace.ray.direction) < 0.,
+                               rayMaterial,properlyEmbedded,
+                               impl_scalar_t(isec.t),worldRay.tMax))
+            return worldRay.tMax;
           hit.primID = prim.primID;
           hit.instID = objectSpace.instID;
           hit.geomUserData = group.meshes[prim.geomID].userData;
@@ -404,6 +423,10 @@ namespace dprt {
                                  DPRTHit *hits,
                                  int numRays,
                                  uint64_t flags,
+                                 /*! null for regular traces; else
+                                     dprtTrace_OpenMC() */
+                                 const int *rayMaterials,
+                                 bool properlyEmbedded,
                                  int dprt_dbg_rayID)
     {
       int tid = kernel.workIdx();//threadIdx.x+blockIdx.x*blockDim.x;
@@ -438,8 +461,12 @@ namespace dprt {
       //                     rays[tid].tMin,
       //                     rays[tid].tMax);
       
+      const bool openMC = (rayMaterials != nullptr);
+      const int rayMaterial = openMC ? rayMaterials[tid] : 0;
+      const impl_scalar_t rayTMax = worldRay.tMax;
       auto intersectPrim
-        = [&hit,&worldRay,object_instance,flags,dbg](uint32_t primID)
+        = [&hit,&worldRay,object_instance,flags,dbg,
+           openMC,rayMaterial,rayTMax,properlyEmbedded](uint32_t primID)
         -> double
       {
         impl_RayTriangleIntersection isec;
@@ -449,11 +476,23 @@ namespace dprt {
 
         auto getNormal = [tri]() { return cross(tri.b-tri.a,tri.c-tri.a); };
         bool culled = false;
-        if (flags & DPRT_CULL_FRONT)
-          culled |= (dot(getNormal(),worldRay.direction) < 0.);
-        if (flags & DPRT_CULL_BACK)
-          culled |= (dot(getNormal(),worldRay.direction) > 0.);
-        if (!culled && isec.compute(worldRay,tri,dbg)) {
+        if (!openMC) {
+          if (flags & DPRT_CULL_FRONT)
+            culled |= (dot(getNormal(),worldRay.direction) < 0.);
+          if (flags & DPRT_CULL_BACK)
+            culled |= (dot(getNormal(),worldRay.direction) > 0.);
+        }
+        // in OpenMC mode, test against the ray's original tMax (see
+        // two-level kernel), and let openMCAcceptHit() decide
+        impl_ray_t testRay = worldRay;
+        if (openMC) testRay.tMax = rayTMax;
+        if (!culled && isec.compute(testRay,tri,dbg)) {
+          if (openMC &&
+              !openMCAcceptHit(group.meshes[prim.geomID].userData,
+                               dot(getNormal(),worldRay.direction) < 0.,
+                               rayMaterial,properlyEmbedded,
+                               impl_scalar_t(isec.t),worldRay.tMax))
+            return worldRay.tMax;
           hit.primID = prim.primID;
           hit.geomUserData = group.meshes[prim.geomID].userData;
           hit.instID = 0;
@@ -479,6 +518,26 @@ namespace dprt {
                                   int numRays,
                                   uint64_t flags)
     {
+      launchTrace(d_rays,d_hits,numRays,flags,nullptr,false);
+    }
+
+    void InstanceGroup::traceRays_OpenMC(DPRTRay *d_rays,
+                                         DPRTHit *d_hits,
+                                         int numRays,
+                                         uint64_t flags,
+                                         const int *rayMaterials,
+                                         bool properlyEmbedded)
+    {
+      launchTrace(d_rays,d_hits,numRays,flags,rayMaterials,properlyEmbedded);
+    }
+
+    void InstanceGroup::launchTrace(DPRTRay *d_rays,
+                                    DPRTHit *d_hits,
+                                    int numRays,
+                                    uint64_t flags,
+                                    const int *rayMaterials,
+                                    bool properlyEmbedded)
+    {
       bool forceInstances = false;
 #if !DPRT_OMP
       SetActiveGPU forDuration(context->gpuID);
@@ -493,6 +552,7 @@ namespace dprt {
                                   getDD(),
                                   d_rays,d_hits,numRays,
                                   flags,
+                                  rayMaterials,properlyEmbedded,
                                   dprt_dbg_rayID);
 #else
         int bs = 128;
@@ -501,6 +561,7 @@ namespace dprt {
                                            getDD(),
                                            d_rays,d_hits,numRays,
                                            flags,
+                                           rayMaterials,properlyEmbedded,
                                            dprt_dbg_rayID);
         cudaDeviceSynchronize();
 #endif
@@ -513,6 +574,7 @@ namespace dprt {
                                getDD(),
                                d_rays,d_hits,numRays,
                                flags,
+                               rayMaterials,properlyEmbedded,
                                dprt_dbg_rayID);
 #else
         int bs = 128;
@@ -521,6 +583,7 @@ namespace dprt {
                                         getDD(),
                                         d_rays,d_hits,numRays,
                                         flags,
+                                        rayMaterials,properlyEmbedded,
                                         dprt_dbg_rayID);
         cudaDeviceSynchronize();
 #endif
